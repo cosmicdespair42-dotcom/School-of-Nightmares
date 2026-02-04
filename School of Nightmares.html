@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>School of Nightmares</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Segoe UI', sans-serif; }
+        #ui { position: absolute; bottom: 30px; left: 30px; color: #000; font-weight: bold; background: rgba(255,255,255,0.9); padding: 20px; border-radius: 10px; border: 3px solid #000; pointer-events: none; min-width: 300px; z-index: 10; }
+        #crosshair { position: absolute; top: 50%; left: 50%; width: 10px; height: 10px; border: 2px solid red; border-radius: 50%; transform: translate(-50%, -50%); }
+        #overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: center; background: #fff; z-index: 100; text-align: center; }
+        #win { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: #00ff88; display: none; flex-direction: column; justify-content: center; align-items: center; z-index: 150; }
+        #damage-flash { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(255,0,0,0.3); pointer-events: none; display: none; z-index: 50; }
+        #dialogue { position: absolute; top: 20%; width: 100%; text-align: center; color: white; font-size: 1.5rem; text-shadow: 2px 2px #000; pointer-events: none; font-weight: bold; }
+        #hand-item { position: absolute; bottom: 0; right: 10%; width: 200px; height: 200px; pointer-events: none; display: flex; align-items: flex-end; justify-content: center; }
+        button { padding: 15px 40px; background: #000; color: #fff; border: none; cursor: pointer; font-size: 1.5rem; font-weight: bold; }
+        .hint { font-size: 0.8rem; color: #444; margin-top: 5px; }
+    </style>
+</head>
+<body>
+
+    <div id="damage-flash"></div>
+    <div id="crosshair"></div>
+    
+    <div id="ui">
+        <div id="status">OBJECTIVE: "I need to escape this school of nightmares!"</div>
+        <div id="inv">INVENTORY: EMPTY</div>
+        <div id="dogs-ui" style="display:none; color: #a00;">HOT DOGS COLLECTED: 0/5</div>
+        <div class="hint">[WASD] Move | [SHIFT] Sprint | [E] Interact | [Q] Exit Basement</div>
+    </div>
+
+    <div id="dialogue"></div>
+    <div id="hand-item"></div>
+
+    <div id="overlay">
+        <h1>School of Nightmares</h1>
+        <p>The blue walls hide a dark secret. Find a way out.</p>
+        <button onclick="start()">START ESCAPE</button>
+    </div>
+
+    <div id="win">
+        <h1>YOU ESCAPED THIS CURSED SCHOOL!</h1>
+        <button onclick="location.reload()">PLAY AGAIN</button>
+    </div>
+
+    <script type="importmap">{ "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }</script>
+
+    <script type="module">
+        import * as THREE from 'three';
+
+        let scene, camera, renderer, clock, teacher, guard, roomDoor, mainGate;
+        let moveF = false, moveB = false, moveL = false, moveR = false, isSprinting = false;
+        let audioCtx, stepDelay = 0;
+        
+        const state = { 
+            started: false, 
+            hasKey: false, 
+            doorOpen: false, 
+            dogs: 0, 
+            hasTrap: false, 
+            teacherActive: false, 
+            teacherTrapped: false,
+            hasFinalKeys: false,
+            inBasement: false, 
+            dead: false 
+        };
+
+        const interactables = [];
+
+        function showDialogue(text, time = 3000) {
+            const div = document.getElementById('dialogue');
+            div.innerText = text;
+            setTimeout(() => { if(div.innerText === text) div.innerText = ""; }, time);
+        }
+
+        function updateHand(item) {
+            const hand = document.getElementById('hand-item');
+            if (item === 'key') hand.innerHTML = '<div style="width:50px; height:100px; background:gold; border:2px solid black; transform:rotate(15deg);"></div>';
+            if (item === 'trap') hand.innerHTML = '<div style="width:120px; height:40px; background:grey; border:3px solid black; position:relative;"><div style="position:absolute; top:-10px; width:100%; height:5px; background:red;"></div></div>';
+            if (item === 'finalKeys') hand.innerHTML = '<div style="width:60px; height:60px; border-radius:50%; border:5px solid silver; background:rgba(0,0,0,0.1);"></div>';
+        }
+
+        function createTexture(type) {
+            const canvas = document.createElement('canvas');
+            canvas.width = 256; canvas.height = 256;
+            const ctx = canvas.getContext('2d');
+            if(type === 'wood') {
+                ctx.fillStyle = '#5c3c10'; ctx.fillRect(0,0,256,256);
+                ctx.strokeStyle = '#3d280a'; ctx.lineWidth = 4;
+                for(let i=0; i<15; i++) { ctx.beginPath(); ctx.moveTo(0, i*20); ctx.lineTo(256, i*20 + (Math.random()*15)); ctx.stroke(); }
+            } else {
+                ctx.fillStyle = '#2a4d69'; ctx.fillRect(0,0,256,256);
+                for(let i=0; i<400; i++) { ctx.fillStyle = 'rgba(255,255,255,0.05)'; ctx.fillRect(Math.random()*256, Math.random()*256, 3, 3); }
+            }
+            return new THREE.CanvasTexture(canvas);
+        }
+
+        const woodTex = createTexture('wood');
+        const concreteTex = createTexture('concrete');
+
+        function playStep() {
+            if(!audioCtx) return;
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = 'sine'; osc.frequency.setValueAtTime(50, audioCtx.currentTime);
+            gain.gain.setValueAtTime(0.05, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1);
+            osc.connect(gain); gain.connect(audioCtx.destination);
+            osc.start(); osc.stop(audioCtx.currentTime + 0.1);
+        }
+
+        window.start = () => {
+            document.getElementById('overlay').style.display = 'none';
+            document.body.requestPointerLock();
+            state.started = true;
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        };
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x87CEEB); 
+            clock = new THREE.Clock();
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            document.body.appendChild(renderer.domElement);
+
+            scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+            const sun = new THREE.DirectionalLight(0xffffff, 0.8);
+            sun.position.set(10, 20, 10); scene.add(sun);
+
+            // FLOOR
+            const floor = new THREE.Mesh(new THREE.PlaneGeometry(100, 300), new THREE.MeshStandardMaterial({map: woodTex}));
+            floor.rotation.x = -Math.PI/2; scene.add(floor);
+
+            const btmFloor = new THREE.Mesh(new THREE.PlaneGeometry(80, 80), new THREE.MeshStandardMaterial({color: 0x111111}));
+            btmFloor.position.y = -30; btmFloor.rotation.x = -Math.PI/2; scene.add(btmFloor);
+
+            // WALLS
+            function addWall(x, z, w, d) {
+                const m = new THREE.Mesh(new THREE.BoxGeometry(w, 20, d), new THREE.MeshStandardMaterial({map: concreteTex}));
+                m.position.set(x, 10, z); scene.add(m);
+            }
+            addWall(0, -25, 50, 2); addWall(-25, 50, 2, 150); addWall(25, 50, 2, 150);
+            
+            // MAIN EXIT GATE (Brown)
+            mainGate = new THREE.Mesh(new THREE.BoxGeometry(50, 20, 2), new THREE.MeshStandardMaterial({color: 0x3d280a, map: woodTex}));
+            mainGate.position.set(0, 10, 125); scene.add(mainGate);
+
+            // START ROOM DOOR (Brown)
+            roomDoor = new THREE.Mesh(new THREE.BoxGeometry(50, 20, 1.5), new THREE.MeshStandardMaterial({color: 0x5c3c10, map: woodTex}));
+            roomDoor.position.set(0, 10, 20); scene.add(roomDoor);
+
+            // YELLOW KEY
+            const key = new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.2), new THREE.MeshStandardMaterial({color: 0xffd700}));
+            key.position.set(-15, 1, -15); key.userData.id = "key"; scene.add(key); interactables.push(key);
+
+            // TEACHER
+            teacher = new THREE.Group();
+            const dress = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 1.8, 5), new THREE.MeshStandardMaterial({color: 0xff69b4}));
+            const tHead = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.5, 1.5), new THREE.MeshStandardMaterial({color: 0xffdbac}));
+            tHead.position.y = 3.2;
+            const hair = new THREE.Mesh(new THREE.BoxGeometry(1.7, 1, 1.7), new THREE.MeshStandardMaterial({color: 0xffff00}));
+            hair.position.y = 4;
+            teacher.add(dress, tHead, hair);
+            teacher.position.set(0, 2.5, 110); scene.add(teacher);
+
+            // GUARD
+            guard = new THREE.Group();
+            const gBody = new THREE.Mesh(new THREE.BoxGeometry(1.5, 3, 1), new THREE.MeshStandardMaterial({color: 0x000088}));
+            const gHead = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({color: 0x8d5524}));
+            gHead.position.y = 2;
+            guard.add(gBody, gHead); guard.position.set(0, -28.5, -20); guard.userData.id = "guard"; 
+            scene.add(guard); interactables.push(gBody);
+
+            for(let i=0; i<5; i++) {
+                const hd = new THREE.Mesh(new THREE.CapsuleGeometry(0.3, 0.8), new THREE.MeshStandardMaterial({color: 0x884422}));
+                hd.position.set(Math.random()*40-20, -29.5, -5 + (Math.random()*-20));
+                hd.userData.id = "dog"; scene.add(hd); interactables.push(hd);
+            }
+
+            const td = new THREE.Mesh(new THREE.BoxGeometry(6, 0.4, 6), new THREE.MeshStandardMaterial({color: 0x000000}));
+            td.position.set(0, 0.1, 45); td.userData.id = "trapdoor"; scene.add(td); interactables.push(td);
+
+            camera.position.set(0, 5, 0);
+        }
+
+        function handleInteract() {
+            const ray = new THREE.Raycaster();
+            ray.setFromCamera(new THREE.Vector2(0,0), camera);
+            const hits = ray.intersectObjects(interactables, true);
+            
+            if(hits.length > 0 && hits[0].distance < 12) {
+                const obj = hits[0].object;
+                const id = obj.userData.id || obj.parent.userData.id;
+
+                if(id === "key") { 
+                    state.hasKey = true; scene.remove(obj); 
+                    document.getElementById('inv').innerText = "INVENTORY: ROOM KEY"; 
+                    updateHand('key');
+                    document.getElementById('status').innerText = 'OBJECTIVE: "Open the brown door and find a way out!"';
+                }
+                if(id === "trapdoor" && state.teacherActive) { 
+                    state.inBasement = true; camera.position.set(0, -25, 0); 
+                    document.getElementById('dogs-ui').style.display = "block";
+                    showDialogue("Security Guard: i can't talk to you. give me 5 hot dogs!");
+                }
+                if(id === "dog") { 
+                    state.dogs++; scene.remove(obj); 
+                    document.getElementById('dogs-ui').innerText = `HOT DOGS COLLECTED: ${state.dogs}/5`; 
+                }
+                if(id === "guard") {
+                    if(state.dogs >= 5 && !state.hasTrap) {
+                        state.hasTrap = true;
+                        showDialogue("Security Guard: wait- what? you are... my friend! lets escape together!", 5000);
+                        document.getElementById('inv').innerText = "INVENTORY: BARBED WIRE TRAP";
+                        updateHand('trap');
+                    } else if (state.dogs < 5) {
+                        showDialogue("Security Guard: I said 5 hot dogs!");
+                    }
+                }
+            }
+
+            // Door Opening
+            if(state.hasKey && !state.doorOpen && camera.position.z > 14) {
+                state.doorOpen = true; 
+                roomDoor.position.y = -25; 
+                state.teacherActive = true;
+                showDialogue("THE TEACHER SAW YOU! RUN!");
+                document.getElementById('status').innerText = 'OBJECTIVE: "Lure her to the basement trap!"';
+            }
+
+            // Final Gate
+            if(state.hasFinalKeys && camera.position.z > 118) {
+                document.getElementById('win').style.display = "flex";
+                document.exitPointerLock();
+            }
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if(!state.started || state.dead) return;
+            const delta = clock.getDelta();
+            const speed = (isSprinting ? 28 : 14) * delta;
+            
+            const dir = new THREE.Vector3(); camera.getWorldDirection(dir); dir.y = 0; dir.normalize();
+            const side = new THREE.Vector3().crossVectors(new THREE.Vector3(0,1,0), dir).normalize();
+
+            let moving = false;
+            if(moveF) { camera.position.addScaledVector(dir, speed); moving = true; }
+            if(moveB) { camera.position.addScaledVector(dir, -speed); moving = true; }
+            if(moveL) { camera.position.addScaledVector(side, speed); moving = true; }
+            if(moveR) { camera.position.addScaledVector(side, -speed); moving = true; }
+
+            if(moving) {
+                stepDelay -= delta;
+                if(stepDelay <= 0) { playStep(); stepDelay = isSprinting ? 0.25 : 0.4; }
+            }
+
+            // Boundaries
+            if(!state.inBasement) {
+                camera.position.x = Math.max(-23, Math.min(23, camera.position.x));
+                camera.position.z = Math.max(-23, Math.min(124, camera.position.z));
+                if(!state.doorOpen && camera.position.z > 18) camera.position.z = 18;
+            }
+
+            // Teacher AI
+            if(state.teacherActive && !state.inBasement && !state.teacherTrapped) {
+                teacher.position.lerp(new THREE.Vector3(camera.position.x, 2.5, camera.position.z), 0.005);
+                teacher.lookAt(camera.position.x, 2.5, camera.position.z);
+                const dist = teacher.position.distanceTo(camera.position);
+                
+                if(dist < 15) {
+                    document.getElementById('damage-flash').style.display = "block";
+                    document.getElementById('damage-flash').style.opacity = (15 - dist) / 10;
+                } else {
+                    document.getElementById('damage-flash').style.display = "none";
+                }
+
+                if(dist < 4) { alert("THE TEACHER CAUGHT YOU!"); location.reload(); }
+
+                // Trapping her
+                if(state.hasTrap && teacher.position.z < 50 && teacher.position.z > 40) {
+                    state.teacherTrapped = true;
+                    teacher.position.set(45, -5, 45); // Hide her
+                    state.hasFinalKeys = true;
+                    updateHand('finalKeys');
+                    document.getElementById('inv').innerText = "INVENTORY: TEACHER'S KEYS";
+                    document.getElementById('status').innerText = 'OBJECTIVE: "Unlock the main gate and ESCAPE!"';
+                    showDialogue("TEACHER TRAPPED! I GOT HER KEYS!");
+                }
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('keydown', e => {
+            if(e.code === 'KeyW') moveF = true; if(e.code === 'KeyS') moveB = true;
+            if(e.code === 'KeyA') moveL = true; if(e.code === 'KeyD') moveR = true;
+            if(e.shiftKey) isSprinting = true;
+            if(e.code === 'KeyE') handleInteract();
+            if(e.code === 'KeyQ' && state.inBasement) { 
+                state.inBasement = false; 
+                camera.position.set(0, 5, 50); 
+                document.getElementById('dogs-ui').style.display = "none";
+            }
+        });
+        window.addEventListener('keyup', e => {
+            if(e.code === 'KeyW') moveF = false; if(e.code === 'KeyS') moveB = false;
+            if(e.code === 'KeyA') moveL = false; if(e.code === 'KeyD') moveR = false;
+            if(!e.shiftKey) isSprinting = false;
+        });
+        window.addEventListener('mousemove', e => { if(document.pointerLockElement) { camera.rotation.y -= e.movementX * 0.002; camera.rotation.x = Math.max(-1.5, Math.min(1.5, camera.rotation.x - e.movementY * 0.002)); } });
+
+        init(); animate();
+    </script>
+</body>
+</html>
